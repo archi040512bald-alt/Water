@@ -151,7 +151,7 @@ jobs:
                   startForeground(1, n)
 
                   wm = getSystemService(WindowManager::class.java)
-                  for (k in listOf(0, 0, 1, 2, 3, 4)) views.add(ShapeView(this, k))
+                  for (k in listOf(0, 0, 1, 2, 3, 4, 0)) views.add(ShapeView(this, k))
                   layout()
               }
 
@@ -219,6 +219,17 @@ jobs:
                   place(views[3], sw - cr, 0, cr, cr, cr > 0)
                   place(views[4], 0, sh - cr, cr, cr, cr > 0)
                   place(views[5], sw - cr, sh - cr, cr, cr, cr > 0)
+
+                  val botOn = prefs.getBoolean("bot", false)
+                  val bt = (prefs.getInt("bt", 12) * d).toInt()
+                  val blPct = prefs.getInt("bl", 100)
+                  var bl = sw * blPct / 100
+                  var left = (sw - bl) / 2
+                  if (blPct >= 100) {
+                      left = -150
+                      bl = sw + 300
+                  }
+                  place(views[6], left, sh - bt, bl, bt, botOn && bt > 0 && blPct > 0)
               }
 
               fun refresh() { layout() }
@@ -251,6 +262,7 @@ jobs:
           import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.SeekBar
+          import android.widget.Switch
           import android.widget.TextView
 
           class MainActivity : Activity() {
@@ -298,6 +310,18 @@ jobs:
                   seek("Ширина боковых полос", "w", 100, 12, " dp")
                   seek("Длина боковых полос", "len", 100, 100, " %")
                   seek("Скругление углов экрана", "cr", 100, 20, " dp")
+
+                  val sw = Switch(this)
+                  sw.text = "Нижняя рамка"
+                  sw.isChecked = prefs.getBoolean("bot", false)
+                  sw.setPadding(0, pad * 2, 0, 0)
+                  sw.setOnCheckedChangeListener { _, on ->
+                      prefs.edit().putBoolean("bot", on).apply()
+                      OverlayService.instance?.refresh()
+                  }
+                  root.addView(sw)
+                  seek("Толщина нижней рамки", "bt", 100, 12, " dp")
+                  seek("Длина нижней рамки", "bl", 100, 100, " %")
 
                   setContentView(ScrollView(this).apply { addView(root) })
 
