@@ -92,33 +92,48 @@ jobs:
           import android.app.Service
           import android.content.Context
           import android.content.Intent
+          import android.content.res.Configuration
           import android.graphics.Canvas
           import android.graphics.Color
           import android.graphics.Paint
+          import android.graphics.Path
           import android.graphics.PixelFormat
+          import android.graphics.Point
           import android.os.Build
+          import android.os.Handler
           import android.os.IBinder
+          import android.os.Looper
+          import android.view.Gravity
           import android.view.View
           import android.view.WindowManager
 
-          class BarsView(c: Context) : View(c) {
-              private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+          // kind 0 = полоса, 1..4 = углы экрана (левый верх, правый верх, левый низ, правый низ)
+          class ShapeView(c: Context, private val kind: Int) : View(c) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.BLACK
+                  style = Paint.Style.FILL
+              }
+
               override fun onDraw(cv: Canvas) {
-                  val prefs = context.getSharedPreferences("p", 0)
-                  val d = resources.displayMetrics.density
-                  val w = prefs.getInt("w", 12) * d
-                  val len = prefs.getInt("len", 100) / 100f * height
-                  val r = prefs.getInt("r", 20) * d
-                  if (w <= 0f) return
-                  val top = (height - len) / 2f
-                  val bot = top + len
-                  cv.drawRoundRect(-2 * r, top, w, bot, r, r, p)
-                  cv.drawRoundRect(width - w, top, width + 2 * r, bot, r, r, p)
+                  if (kind == 0) {
+                      cv.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p)
+                      return
+                  }
+                  val s = width.toFloat()
+                  val cx = if (kind == 1 || kind == 3) s else 0f
+                  val cy = if (kind == 1 || kind == 2) s else 0f
+                  val path = Path()
+                  path.fillType = Path.FillType.EVEN_ODD
+                  path.addRect(0f, 0f, s, s, Path.Direction.CW)
+                  path.addCircle(cx, cy, s, Path.Direction.CW)
+                  cv.drawPath(path, p)
               }
           }
 
           class OverlayService : Service() {
-              private var view: BarsView? = null
+              private val views = ArrayList<ShapeView>()
+              private lateinit var wm: WindowManager
+              private val handler = Handler(Looper.getMainLooper())
 
               override fun onBind(i: Intent?): IBinder? = null
 
@@ -135,33 +150,83 @@ jobs:
                       .build()
                   startForeground(1, n)
 
-                  val v = BarsView(this)
+                  wm = getSystemService(WindowManager::class.java)
+                  for (k in listOf(0, 0, 1, 2, 3, 4)) views.add(ShapeView(this, k))
+                  layout()
+              }
+
+              override fun onStartCommand(i: Intent?, f: Int, s: Int): Int = START_STICKY
+
+              override fun onConfigurationChanged(c: Configuration) {
+                  super.onConfigurationChanged(c)
+                  layout()
+                  handler.postDelayed({ layout() }, 300)
+              }
+
+              private fun screenSize(): Pair<Int, Int> {
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      val b = wm.maximumWindowMetrics.bounds
+                      return Pair(b.width(), b.height())
+                  }
+                  val p = Point()
+                  @Suppress("DEPRECATION")
+                  wm.defaultDisplay.getRealSize(p)
+                  return Pair(p.x, p.y)
+              }
+
+              private fun place(v: ShapeView, x: Int, y: Int, w: Int, h: Int, visible: Boolean) {
                   val lp = WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.MATCH_PARENT,
-                      WindowManager.LayoutParams.MATCH_PARENT,
+                      maxOf(1, w),
+                      maxOf(1, h),
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                           WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                       PixelFormat.TRANSLUCENT
                   )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  lp.x = x
+                  lp.y = y
+                  lp.alpha = 1f
                   lp.layoutInDisplayCutoutMode =
                       if (Build.VERSION.SDK_INT >= 30)
                           WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                       else
                           WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                  getSystemService(WindowManager::class.java).addView(v, lp)
-                  view = v
+                  if (v.parent == null) wm.addView(v, lp) else wm.updateViewLayout(v, lp)
+                  v.visibility = if (visible) View.VISIBLE else View.GONE
+                  v.invalidate()
               }
 
-              override fun onStartCommand(i: Intent?, f: Int, s: Int): Int = START_STICKY
+              fun layout() {
+                  val prefs = getSharedPreferences("p", 0)
+                  val d = resources.displayMetrics.density
+                  val (sw, sh) = screenSize()
+                  val bw = (prefs.getInt("w", 12) * d).toInt()
+                  val lenPct = prefs.getInt("len", 100)
+                  var bh = sh * lenPct / 100
+                  var top = (sh - bh) / 2
+                  if (lenPct >= 100) { // с запасом, чтобы точно закрыть весь край
+                      top = -150
+                      bh = sh + 300
+                  }
+                  val cr = (prefs.getInt("cr", 20) * d).toInt()
+                  val bars = bw > 0 && lenPct > 0
+                  place(views[0], 0, top, bw, bh, bars)
+                  place(views[1], sw - bw, top, bw, bh, bars)
+                  place(views[2], 0, 0, cr, cr, cr > 0)
+                  place(views[3], sw - cr, 0, cr, cr, cr > 0)
+                  place(views[4], 0, sh - cr, cr, cr, cr > 0)
+                  place(views[5], sw - cr, sh - cr, cr, cr, cr > 0)
+              }
 
-              fun refresh() { view?.invalidate() }
+              fun refresh() { layout() }
 
               override fun onDestroy() {
-                  view?.let { getSystemService(WindowManager::class.java).removeView(it) }
-                  view = null
+                  handler.removeCallbacksAndMessages(null)
+                  for (v in views) if (v.parent != null) wm.removeView(v)
+                  views.clear()
                   instance = null
                   super.onDestroy()
               }
@@ -230,9 +295,9 @@ jobs:
                       root.addView(label)
                       root.addView(bar)
                   }
-                  seek("Ширина полос", "w", 100, 12, " dp")
-                  seek("Длина полос", "len", 100, 100, " %")
-                  seek("Скругление углов", "r", 100, 20, " dp")
+                  seek("Ширина боковых полос", "w", 100, 12, " dp")
+                  seek("Длина боковых полос", "len", 100, 100, " %")
+                  seek("Скругление углов экрана", "cr", 100, 20, " dp")
 
                   setContentView(ScrollView(this).apply { addView(root) })
 
